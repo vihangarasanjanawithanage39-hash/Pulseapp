@@ -1,0 +1,74 @@
+name: Build APK
+
+on:
+  push:
+    paths:
+      - '*.zip'
+      - '.github/workflows/build-apk.yml'
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Unzip the uploaded project
+        run: |
+          ZIP=$(ls -1 *.zip 2>/dev/null | head -n 1)
+          if [ -z "$ZIP" ]; then echo "No .zip file found in the repository root"; exit 1; fi
+          echo "Using $ZIP"
+          mkdir -p project
+          unzip -q -o "$ZIP" -d project
+          PKG=$(find project -maxdepth 3 -name package.json -not -path "*/node_modules/*" | head -n 1)
+          if [ -z "$PKG" ]; then echo "package.json not found inside the zip"; exit 1; fi
+          echo "APP_DIR=$(dirname "$PKG")" >> "$GITHUB_ENV"
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+
+      - name: Install dependencies
+        working-directory: ${{ env.APP_DIR }}
+        run: npm install
+
+      - name: Apply app.config.json
+        working-directory: ${{ env.APP_DIR }}
+        run: node scripts/apply-config.js
+
+      - name: Create Android project
+        working-directory: ${{ env.APP_DIR }}
+        run: npx cap add android
+
+      - name: Patch Android project
+        working-directory: ${{ env.APP_DIR }}
+        run: node scripts/patch-android.js
+
+      - name: Launcher icons
+        working-directory: ${{ env.APP_DIR }}
+        run: bash scripts/apply-icon.sh || echo "Icon step skipped"
+
+      - name: Sync web files
+        working-directory: ${{ env.APP_DIR }}
+        run: npx cap sync android
+
+      - name: Build debug APK
+        working-directory: ${{ env.APP_DIR }}/android
+        run: chmod +x gradlew && ./gradlew assembleDebug
+
+      - name: Name the APK
+        working-directory: ${{ env.APP_DIR }}
+        run: |
+          NAME=$(node -e "console.log(require('./app.config.json').appName.replace(/[^A-Za-z0-9]/g,'') || 'App')")
+          cp android/app/build/outputs/apk/debug/app-debug.apk "$NAME.apk"
+          echo "APK_PATH=$PWD/$NAME.apk" >> "$GITHUB_ENV"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: apk
+          path: ${{ env.APK_PATH }}
